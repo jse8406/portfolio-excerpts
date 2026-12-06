@@ -1,0 +1,264 @@
+diff --git a/rule-engine/src/rules/crowd_counting/mod.rs b/rule-engine/src/rules/crowd_counting/mod.rs
+--- a/rule-engine/src/rules/crowd_counting/mod.rs
++++ b/rule-engine/src/rules/crowd_counting/mod.rs
+@@ -88,8 +88,8 @@ mod gate;
+ 
+ use std::collections::VecDeque;
+ 
++use crate::rulesets::frame_info::frame_info_from_batch;
+ use proto::common::cv::{Coordinate, Object};
+-use proto::common::frame::FrameInfo;
+ use proto::egress::output::PipelineOutput;
+ use serde_json::{json, Value};
+ 
+@@ -423,16 +423,7 @@ impl RuleSetProcessor for CrowdCountingProcessor {
+ 
+         // Frame-identifier metadata only (no image bytes) so the consumer can
+         // align the points with a frame it already has.
+-        let frame_info = FrameInfo {
+-            frame_id: batch.frame_id.clone(),
+-            source_id: batch.source_id.clone(),
+-            width: None,
+-            height: None,
+-            frame_number: None,
+-            format: None,
+-            metadata: None,
+-            capture_time: batch.capture_time,
+-        };
++        let frame_info = frame_info_from_batch(&batch);
+         let now = chrono::Utc::now();
+         let source_id = ctx.source_id();
+         ctx.emit_pipeline_output(PipelineOutput {
+diff --git a/rule-engine/src/rules/frame_publisher.rs b/rule-engine/src/rules/frame_publisher.rs
+--- a/rule-engine/src/rules/frame_publisher.rs
++++ b/rule-engine/src/rules/frame_publisher.rs
+@@ -20,7 +20,7 @@ use std::time::Duration;
+ 
+ use serde_json::{json, Value};
+ 
+-use proto::common::frame::FrameInfo;
++use crate::rulesets::frame_info::frame_info_from_keyframe;
+ use proto::egress::output::{ai_output, AiOutput, PipelineOutput, VlmOutput};
+ 
+ use crate::pipeline::PipelineContext;
+@@ -100,19 +100,7 @@ impl RuleSetProcessor for FramePublisherProcessor {
+             }
+         };
+ 
+-        let frame_info = FrameInfo {
+-            frame_id: frame.frame_id.clone(),
+-            source_id: ctx.source_id().to_string(),
+-            width: Some(frame.width),
+-            height: Some(frame.height),
+-            frame_number: None,
+-            format: None,
+-            metadata: None,
+-            capture_time: Some(prost_types::Timestamp {
+-                seconds: frame.timestamp.timestamp(),
+-                nanos: frame.timestamp.timestamp_subsec_nanos() as i32,
+-            }),
+-        };
++        let frame_info = frame_info_from_keyframe(&frame, ctx.source_id());
+ 
+         let vlm = AiOutput {
+             id: uuid::Uuid::new_v4().to_string(),
+diff --git a/rule-engine/src/rules/image_describer.rs b/rule-engine/src/rules/image_describer.rs
+--- a/rule-engine/src/rules/image_describer.rs
++++ b/rule-engine/src/rules/image_describer.rs
+@@ -19,7 +19,7 @@ use std::time::Duration;
+ 
+ use serde_json::{json, Value};
+ 
+-use proto::common::frame::FrameInfo;
++use crate::rulesets::frame_info::frame_info_from_keyframe;
+ use proto::egress::output::{ai_output, AiOutput, PipelineOutput, VlmOutput};
+ 
+ use crate::pipeline::PipelineContext;
+@@ -128,19 +128,7 @@ impl RuleSetProcessor for ImageDescriberProcessor {
+                     "image-describer: uploaded paired artifacts"
+                 );
+ 
+-                let frame_info = FrameInfo {
+-                    frame_id: frame.frame_id.clone(),
+-                    source_id: ctx.source_id().to_string(),
+-                    width: Some(frame.width),
+-                    height: Some(frame.height),
+-                    frame_number: None,
+-                    format: None,
+-                    metadata: None,
+-                    capture_time: Some(prost_types::Timestamp {
+-                        seconds: frame.timestamp.timestamp(),
+-                        nanos: frame.timestamp.timestamp_subsec_nanos() as i32,
+-                    }),
+-                };
++                let frame_info = frame_info_from_keyframe(&frame, ctx.source_id());
+ 
+                 let vlm = AiOutput {
+                     id: uuid::Uuid::new_v4().to_string(),
+diff --git a/rule-engine/src/rules/line_crossing_counter/mod.rs b/rule-engine/src/rules/line_crossing_counter/mod.rs
+--- a/rule-engine/src/rules/line_crossing_counter/mod.rs
++++ b/rule-engine/src/rules/line_crossing_counter/mod.rs
+@@ -54,8 +54,8 @@ mod tests;
+ 
+ use std::time::{Duration, Instant};
+ 
++use crate::rulesets::frame_info::frame_info_from_batch;
+ use proto::common::cv::BoundingBox;
+-use proto::common::frame::FrameInfo;
+ use proto::egress::output::PipelineOutput;
+ use serde::Deserialize;
+ use serde_json::{json, Value};
+@@ -210,16 +210,7 @@ impl RuleSetProcessor for LineCrossingCounterProcessor {
+                 // attached — the ruleset decides what's related (see
+                 // docs/event-egress.md).
+                 let cv = cv_output(vec![obj.clone()]);
+-                let frame_info = FrameInfo {
+-                    frame_id: batch.frame_id.clone(),
+-                    source_id: batch.source_id.clone(),
+-                    width: None,
+-                    height: None,
+-                    frame_number: None,
+-                    format: None,
+-                    metadata: None,
+-                    capture_time: batch.capture_time,
+-                };
++                let frame_info = frame_info_from_batch(&batch);
+                 let now = chrono::Utc::now();
+                 let source_id = ctx.source_id();
+                 ctx.emit_pipeline_output(PipelineOutput {
+diff --git a/rule-engine/src/rules/mod.rs b/rule-engine/src/rules/mod.rs
+--- a/rule-engine/src/rules/mod.rs
++++ b/rule-engine/src/rules/mod.rs
+@@ -36,6 +36,7 @@ mod crowd_counting;
+ mod cv_output;
+ mod cv_person_alert;
+ mod cv_view;
++mod frame_info;
+ mod frame_publisher;
+ mod image_describer;
+ mod line_crossing_counter;
+diff --git a/rule-engine/src/rules/ppe_violation/mod.rs b/rule-engine/src/rules/ppe_violation/mod.rs
+--- a/rule-engine/src/rules/ppe_violation/mod.rs
++++ b/rule-engine/src/rules/ppe_violation/mod.rs
+@@ -21,6 +21,7 @@ use proto::inference::ResultBatch;
+ 
+ use crate::pipeline::PipelineContext;
+ use crate::proto_conv::struct_conv::json_to_struct;
++use crate::rulesets::frame_info::frame_info_from_batch;
+ 
+ use super::cv_view::{person_views, PersonView};
+ use super::processor::{RuleSetProcessor, Trigger, TriggerConfig};
+@@ -276,6 +277,10 @@ impl PpeViolationProcessor {
+         let po = PipelineOutput {
+             id: uuid::Uuid::new_v4().to_string(),
+             source_id: Some(ctx.source_id().to_string()),
++            // NOTE: this event-bundle emit only has `frame_id` in scope — the
++            // ResultBatch/keyframe isn't threaded down here, so capture_time
++            // can't be populated via frame_info_from_batch. Thread the frame's
++            // timestamp in if this bundle ever needs precise video sync.
+             frame_info: Some(FrameInfo {
+                 frame_id: frame_id.to_string(),
+                 source_id: ctx.source_id().to_string(),
+@@ -371,11 +376,7 @@ impl PpeViolationProcessor {
+         let output = PipelineOutput {
+             id: uuid::Uuid::new_v4().to_string(),
+             source_id: Some(ctx.source_id().to_string()),
+-            frame_info: Some(FrameInfo {
+-                frame_id: batch.frame_id.clone(),
+-                source_id: ctx.source_id().to_string(),
+-                ..Default::default()
+-            }),
++            frame_info: Some(frame_info_from_batch(batch)),
+             metadata: json_to_struct(&metadata).ok(),
+             ..Default::default()
+         };
+diff --git a/rule-engine/src/rules/zone_intrusion/mod.rs b/rule-engine/src/rules/zone_intrusion/mod.rs
+--- a/rule-engine/src/rules/zone_intrusion/mod.rs
++++ b/rule-engine/src/rules/zone_intrusion/mod.rs
+@@ -12,11 +12,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
+ 
+ use serde_json::{json, Value};
+ 
+-use proto::common::frame::FrameInfo;
+ use proto::egress::output::PipelineOutput;
++use proto::inference::ResultBatch;
+ 
+ use crate::pipeline::PipelineContext;
+ use crate::proto_conv::struct_conv::json_to_struct;
++use crate::rulesets::frame_info::frame_info_from_batch;
+ 
+ use super::cv_view::{person_views, PersonView};
+ use super::processor::{RuleSetProcessor, Trigger, TriggerConfig};
+@@ -187,7 +188,7 @@ impl ZoneIntrusionProcessor {
+     fn emit_pose_debug(
+         &self,
+         ctx: &PipelineContext,
+-        frame_id: &str,
++        batch: &ResultBatch,
+         people: &[PersonView],
+         intruder: Option<&(String, i32, f32)>,
+         is_intrusion: bool,
+@@ -242,7 +243,7 @@ impl ZoneIntrusionProcessor {
+             None => (Value::Null, Value::Null),
+         };
+         let metadata = json!({
+-            "frame_id": frame_id,
++            "frame_id": batch.frame_id,
+             "roi_polygon": roi_polygon,
+             "tracks": tracks_json,
+             "is_intrusion": is_intrusion,
+@@ -253,11 +254,7 @@ impl ZoneIntrusionProcessor {
+         let output = PipelineOutput {
+             id: uuid::Uuid::new_v4().to_string(),
+             source_id: Some(ctx.source_id().to_string()),
+-            frame_info: Some(FrameInfo {
+-                frame_id: frame_id.to_string(),
+-                source_id: ctx.source_id().to_string(),
+-                ..Default::default()
+-            }),
++            frame_info: Some(frame_info_from_batch(batch)),
+             metadata: json_to_struct(&metadata).ok(),
+             ..Default::default()
+         };
+@@ -320,7 +317,7 @@ impl RuleSetProcessor for ZoneIntrusionProcessor {
+         if self.cfg.emit_pose_debug {
+             self.emit_pose_debug(
+                 ctx,
+-                &batch.frame_id,
++                &batch,
+                 &people,
+                 intruder.as_ref(),
+                 is_intrusion,
+diff --git a/rule-engine/src/rules/incident_detector/mod.rs b/rule-engine/src/rules/incident_detector/mod.rs
+--- a/rule-engine/src/rules/incident_detector/mod.rs
++++ b/rule-engine/src/rules/incident_detector/mod.rs
+@@ -49,7 +49,7 @@ use reference_store::ReferenceManager;
+ use sliding_window::SlidingWindow;
+ 
+ use crate::frame::StoredKeyframe;
+-use proto::common::frame::FrameInfo;
++use crate::rulesets::frame_info::frame_info_from_keyframe;
+ use proto::egress::event::Event;
+ use proto::egress::output::{ai_output, AiOutput, PipelineOutput, VlmOutput};
+ 
+@@ -730,19 +730,7 @@ fn build_detection_output(
+             metadata: None,
+         })),
+     };
+-    let frame_info = FrameInfo {
+-        frame_id: frame.frame_id.clone(),
+-        source_id: ctx.source_id().to_string(),
+-        width: Some(frame.width),
+-        height: Some(frame.height),
+-        frame_number: None,
+-        format: None,
+-        metadata: None,
+-        capture_time: Some(prost_types::Timestamp {
+-            seconds: frame.timestamp.timestamp(),
+-            nanos: frame.timestamp.timestamp_subsec_nanos() as i32,
+-        }),
+-    };
++    let frame_info = frame_info_from_keyframe(frame, ctx.source_id());
+     PipelineOutput {
+         id: uuid::Uuid::new_v4().to_string(),
+         source_id: if ctx.source_id().is_empty() {
